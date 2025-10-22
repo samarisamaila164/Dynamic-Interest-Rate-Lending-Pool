@@ -7,6 +7,7 @@
 (define-constant err-loan-already-exists (err u105))
 (define-constant err-liquidation-not-allowed (err u106))
 (define-constant err-repayment-exceeds-debt (err u107))
+(define-constant err-no-rewards (err u108))
 
 (define-constant base-rate u5000000)
 (define-constant slope-rate u20000000)
@@ -14,19 +15,29 @@
 (define-constant optimal-utilization u80000000)
 (define-constant liquidation-threshold u130000000)
 (define-constant min-collateral-ratio u150000000)
+(define-constant reward-rate-per-block u1000000)
+(define-constant reward-precision u1000000000000)
 
 (define-data-var total-deposits uint u0)
 (define-data-var total-borrows uint u0)
 (define-data-var reserve-factor uint u10000000)
 (define-data-var last-update-height uint u0)
+(define-data-var total-rewards-distributed uint u0)
+(define-data-var last-reward-height uint u0)
 
 (define-map user-deposits principal uint)
-(define-map user-borrows principal 
+(define-map user-borrows principal
   {
     amount: uint,
     collateral: uint,
     last-update: uint,
     accumulated-interest: uint
+  }
+)
+(define-map user-rewards principal
+  {
+    accumulated-rewards: uint,
+    last-reward-height: uint
   }
 )
 
@@ -108,6 +119,43 @@
   )
 )
 
+(define-read-only (calculate-pending-rewards (user principal))
+  (let
+    (
+      (user-deposit (get-user-deposit user))
+      (total-dep (var-get total-deposits))
+      (current-height stacks-block-height)
+      (reward-height (var-get last-reward-height))
+      (height-diff (if (> current-height reward-height) (- current-height reward-height) u0))
+    )
+    (if (or (is-eq user-deposit u0) (is-eq total-dep u0))
+      u0
+      (let
+        (
+          (user-share (/ (* user-deposit reward-precision) total-dep))
+          (total-block-rewards (* reward-rate-per-block height-diff))
+          (user-block-rewards (/ (* total-block-rewards user-share) reward-precision))
+        )
+        user-block-rewards
+      )
+    )
+  )
+)
+
+(define-read-only (get-user-rewards (user principal))
+  (match (map-get? user-rewards user)
+    reward-data
+    (let
+      (
+        (accumulated (get accumulated-rewards reward-data))
+        (pending (calculate-pending-rewards user))
+      )
+      (+ accumulated pending)
+    )
+    u0
+  )
+)
+
 (define-private (update-interest (user principal))
   (match (map-get? user-borrows user)
     loan-data
@@ -116,7 +164,7 @@
         (current-height stacks-block-height)
         (last-height (get last-update loan-data))
         (height-diff (- current-height last-height))
-        (current-rate (calculate-interest-rate 
+        (current-rate (calculate-interest-rate
           (calculate-utilization-rate (var-get total-deposits) (var-get total-borrows))))
         (interest-per-block (/ current-rate u144000))
         (new-interest (* (* (get amount loan-data) interest-per-block) height-diff))
@@ -135,14 +183,43 @@
   )
 )
 
+(define-private (update-user-rewards (user principal))
+  (let
+    (
+      (pending (calculate-pending-rewards user))
+      (current-height stacks-block-height)
+    )
+    (if (> pending u0)
+      (match (map-get? user-rewards user)
+        reward-data
+        (map-set user-rewards user
+          {
+            accumulated-rewards: (+ (get accumulated-rewards reward-data) pending),
+            last-reward-height: current-height
+          }
+        )
+        (map-set user-rewards user
+          {
+            accumulated-rewards: pending,
+            last-reward-height: current-height
+          }
+        )
+      )
+      true
+    )
+  )
+)
+
 (define-public (deposit (amount uint))
   (begin
     (asserts! (> amount u0) err-invalid-amount)
     (try! (stx-transfer? amount tx-sender (as-contract tx-sender)))
-    (map-set user-deposits tx-sender 
+    (update-user-rewards tx-sender)
+    (map-set user-deposits tx-sender
       (+ (get-user-deposit tx-sender) amount))
     (var-set total-deposits (+ (var-get total-deposits) amount))
     (var-set last-update-height stacks-block-height)
+    (var-set last-reward-height stacks-block-height)
     (ok amount)
   )
 )
@@ -156,10 +233,12 @@
     (asserts! (> amount u0) err-invalid-amount)
     (asserts! (<= amount user-balance) err-insufficient-funds)
     (asserts! (<= amount available-liquidity) err-insufficient-funds)
+    (update-user-rewards tx-sender)
     (try! (as-contract (stx-transfer? amount tx-sender tx-sender)))
     (map-set user-deposits tx-sender (- user-balance amount))
     (var-set total-deposits (- (var-get total-deposits) amount))
     (var-set last-update-height stacks-block-height)
+    (var-set last-reward-height stacks-block-height)
     (ok amount)
   )
 )
@@ -293,7 +372,7 @@
       (asserts! (> amount u0) err-invalid-amount)
       (asserts! (<= amount current-collateral) err-insufficient-funds)
       (asserts! (>= new-ratio min-collateral-ratio) err-insufficient-collateral)
-      
+
       (update-interest tx-sender)
       (try! (as-contract (stx-transfer? amount tx-sender tx-sender)))
       (map-set user-borrows tx-sender
@@ -307,5 +386,31 @@
       (ok amount)
     )
     err-loan-not-found
+  )
+)
+
+(define-public (claim-rewards)
+  (let
+    (
+      (total-rewards (get-user-rewards tx-sender))
+      (user-deposit (get-user-deposit tx-sender))
+    )
+    (asserts! (> user-deposit u0) err-insufficient-funds)
+    (asserts! (> total-rewards u0) err-no-rewards)
+    (update-user-rewards tx-sender)
+    (let
+      (
+        (claimable-rewards (get-user-rewards tx-sender))
+      )
+      (try! (as-contract (stx-transfer? claimable-rewards tx-sender tx-sender)))
+      (map-set user-rewards tx-sender
+        {
+          accumulated-rewards: u0,
+          last-reward-height: stacks-block-height
+        }
+      )
+      (var-set total-rewards-distributed (+ (var-get total-rewards-distributed) claimable-rewards))
+      (ok claimable-rewards)
+    )
   )
 )
