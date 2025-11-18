@@ -156,6 +156,76 @@
   )
 )
 
+(define-read-only (calculate-pending-interest (user principal))
+  (match (map-get? user-borrows user)
+    loan-data
+    (let
+      (
+        (current-height stacks-block-height)
+        (last-height (get last-update loan-data))
+        (height-diff (if (> current-height last-height) (- current-height last-height) u0))
+        (current-rate (calculate-interest-rate
+          (calculate-utilization-rate (var-get total-deposits) (var-get total-borrows))))
+        (interest-per-block (/ current-rate u144000))
+        (new-interest (* (* (get amount loan-data) interest-per-block) height-diff))
+      )
+      new-interest
+    )
+    u0
+  )
+)
+
+(define-read-only (calculate-current-debt (user principal))
+  (match (map-get? user-borrows user)
+    loan-data
+    (let
+      (
+        (base (+ (get amount loan-data) (get accumulated-interest loan-data)))
+        (pending (calculate-pending-interest user))
+      )
+      (+ base pending)
+    )
+    u0
+  )
+)
+
+(define-read-only (preview-interest (user principal) (blocks uint))
+  (match (map-get? user-borrows user)
+    loan-data
+    (let
+      (
+        (current-rate (calculate-interest-rate
+          (calculate-utilization-rate (var-get total-deposits) (var-get total-borrows))))
+        (interest-per-block (/ current-rate u144000))
+      )
+      (* (* (get amount loan-data) interest-per-block) blocks)
+    )
+    u0
+  )
+)
+
+(define-read-only (quote-borrow (amount uint) (collateral-amount uint))
+  (let
+    (
+      (deposits (var-get total-deposits))
+      (borrows (var-get total-borrows))
+      (available-liquidity (- deposits borrows))
+      (collateral-ratio (if (is-eq amount u0) u0 (/ (* collateral-amount u100000000) amount)))
+      (utilization-after (calculate-utilization-rate deposits (+ borrows amount)))
+      (rate-after (calculate-interest-rate utilization-after))
+      (valid (and (> amount u0) (> collateral-amount u0)))
+      (allowed (and valid (<= amount available-liquidity) (>= collateral-ratio min-collateral-ratio)))
+    )
+    {
+      allowed: allowed,
+      collateral-ratio: collateral-ratio,
+      utilization-after: utilization-after,
+      interest-rate-after: rate-after,
+      available-liquidity: available-liquidity
+    }
+  )
+)
+
 (define-private (update-interest (user principal))
   (match (map-get? user-borrows user)
     loan-data
