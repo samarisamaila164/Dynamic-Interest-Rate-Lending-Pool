@@ -24,6 +24,15 @@
 (define-data-var last-update-height uint u0)
 (define-data-var total-rewards-distributed uint u0)
 (define-data-var last-reward-height uint u0)
+(define-data-var total-collateral uint u0)
+
+(define-constant flash-loan-fee-bps u10)
+
+(define-trait flash-loan-user
+  (
+    (execute-operation (uint principal) (response bool uint))
+  )
+)
 
 (define-map user-deposits principal uint)
 (define-map user-borrows principal
@@ -338,6 +347,7 @@
     )
     (map-set loan-exists tx-sender true)
     (var-set total-borrows (+ (var-get total-borrows) amount))
+    (var-set total-collateral (+ (var-get total-collateral) collateral-amount))
     (var-set last-update-height stacks-block-height)
     (ok amount)
   )
@@ -362,6 +372,7 @@
           (map-delete user-borrows tx-sender)
           (map-delete loan-exists tx-sender)
           (var-set total-borrows (- (var-get total-borrows) (get amount loan-data)))
+          (var-set total-collateral (- (var-get total-collateral) (get collateral loan-data)))
         )
         (map-set user-borrows tx-sender
           (merge loan-data
@@ -401,6 +412,7 @@
       (map-delete user-borrows borrower)
       (map-delete loan-exists borrower)
       (var-set total-borrows (- (var-get total-borrows) (get amount loan-data)))
+      (var-set total-collateral (- (var-get total-collateral) (get collateral loan-data)))
       (var-set last-update-height stacks-block-height)
       (ok collateral-value)
     )
@@ -423,6 +435,7 @@
           }
         )
       )
+      (var-set total-collateral (+ (var-get total-collateral) amount))
       (ok amount)
     )
     err-loan-not-found
@@ -453,6 +466,7 @@
           }
         )
       )
+      (var-set total-collateral (- (var-get total-collateral) amount))
       (ok amount)
     )
     err-loan-not-found
@@ -481,6 +495,42 @@
       )
       (var-set total-rewards-distributed (+ (var-get total-rewards-distributed) claimable-rewards))
       (ok claimable-rewards)
+    )
+  )
+)
+
+(define-public (flash-loan (amount uint) (receiver <flash-loan-user>))
+  (let
+    (
+      (available-liquidity (- (var-get total-deposits) (var-get total-borrows)))
+      (fee (/ (* amount flash-loan-fee-bps) u10000))
+      (initial-balance (stx-get-balance (as-contract tx-sender)))
+      (initial-borrows (var-get total-borrows))
+      (initial-deposits (var-get total-deposits))
+      (initial-collateral (var-get total-collateral))
+    )
+    (asserts! (> amount u0) err-invalid-amount)
+    (asserts! (<= amount available-liquidity) err-insufficient-funds)
+    
+    (try! (as-contract (stx-transfer? amount tx-sender (contract-of receiver))))
+    (try! (contract-call? receiver execute-operation amount tx-sender))
+    
+    (let
+      (
+        (final-balance (stx-get-balance (as-contract tx-sender)))
+        (final-borrows (var-get total-borrows))
+        (final-deposits (var-get total-deposits))
+        (final-collateral (var-get total-collateral))
+        
+        (balance-change (- (to-int final-balance) (to-int initial-balance)))
+        (borrows-change (- (to-int final-borrows) (to-int initial-borrows)))
+        (deposits-change (- (to-int final-deposits) (to-int initial-deposits)))
+        (collateral-change (- (to-int final-collateral) (to-int initial-collateral)))
+        
+        (nav-change (- (+ balance-change borrows-change) (+ deposits-change collateral-change)))
+      )
+      (asserts! (>= nav-change (to-int fee)) err-insufficient-funds)
+      (ok amount)
     )
   )
 )
