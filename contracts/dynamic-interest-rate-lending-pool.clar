@@ -353,12 +353,12 @@
   )
 )
 
-(define-public (repay (amount uint))
-  (match (map-get? user-borrows tx-sender)
+(define-public (repay-on-behalf (borrower principal) (amount uint))
+  (match (map-get? user-borrows borrower)
     loan-data
     (let
       (
-        (interest-accrued (update-interest tx-sender))
+        (interest-accrued (update-interest borrower))
         (total-debt (+ (get amount loan-data) (get accumulated-interest loan-data)))
         (repay-amount (if (<= amount total-debt) amount total-debt))
         (remaining-debt (- total-debt repay-amount))
@@ -368,13 +368,13 @@
       
       (if (is-eq remaining-debt u0)
         (begin
-          (try! (as-contract (stx-transfer? (get collateral loan-data) tx-sender tx-sender)))
-          (map-delete user-borrows tx-sender)
-          (map-delete loan-exists tx-sender)
+          (try! (as-contract (stx-transfer? (get collateral loan-data) tx-sender borrower)))
+          (map-delete user-borrows borrower)
+          (map-delete loan-exists borrower)
           (var-set total-borrows (- (var-get total-borrows) (get amount loan-data)))
           (var-set total-collateral (- (var-get total-collateral) (get collateral loan-data)))
         )
-        (map-set user-borrows tx-sender
+        (map-set user-borrows borrower
           (merge loan-data
             {
               amount: (if (> repay-amount (get accumulated-interest loan-data))
@@ -393,6 +393,10 @@
     )
     err-loan-not-found
   )
+)
+
+(define-public (repay (amount uint))
+  (repay-on-behalf tx-sender amount)
 )
 
 (define-public (liquidate (borrower principal))
