@@ -165,6 +165,47 @@
   )
 )
 
+(define-read-only (get-user-position (user principal))
+  (let
+    (
+      (user-deposit (get-user-deposit user))
+      (loan (map-get? user-borrows user))
+      (rewards (get-user-rewards user))
+      (health (calculate-health-factor user))
+      (liq-price (get-liquidation-price user))
+      (pending-interest (calculate-pending-interest user))
+      (current-debt (calculate-current-debt user))
+    )
+    (match loan
+      loan-data
+      {
+        has-loan: true,
+        deposit: user-deposit,
+        loan-amount: (get amount loan-data),
+        collateral: (get collateral loan-data),
+        accumulated-interest: (get accumulated-interest loan-data),
+        pending-interest: pending-interest,
+        total-debt: current-debt,
+        health-factor: health,
+        liquidation-price: liq-price,
+        rewards: rewards
+      }
+      {
+        has-loan: false,
+        deposit: user-deposit,
+        loan-amount: u0,
+        collateral: u0,
+        accumulated-interest: u0,
+        pending-interest: u0,
+        total-debt: u0,
+        health-factor: health,
+        liquidation-price: liq-price,
+        rewards: rewards
+      }
+    )
+  )
+)
+
 (define-read-only (calculate-pending-interest (user principal))
   (match (map-get? user-borrows user)
     loan-data
